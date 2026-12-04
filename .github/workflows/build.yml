@@ -1,1 +1,45 @@
-
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Build APK
+        run: |
+          unzip -q -o *.zip -d src
+          PROJ="$(dirname "$(find src -name 'settings.gradle*' | head -n1)")"
+          echo "Project folder: $PROJ"
+          cd "$PROJ"
+          # fix invalid resource file names (uppercase, brackets, etc.)
+          find . -path '*/src/main/res/*' -type f -not -path '*/build/*' | while read -r f; do
+            dir="$(dirname "$f")"; base="$(basename "$f")"
+            ext="${base##*.}"; name="${base%.*}"
+            new="$(echo "$name" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9_]/_/g' | sed 's/_*$//')"
+            [ -z "$new" ] && new="res"
+            case "$new" in [0-9]*) new="r_$new";; esac
+            newbase="$new.$(echo "$ext" | tr 'A-Z' 'a-z')"
+            if [ "$base" != "$newbase" ]; then
+              echo "rename: $base -> $newbase"
+              mv "$f" "$dir/$newbase"
+              oldname="$name"
+              grep -rlF "$oldname" --include=*.kt --include=*.java --include=*.xml . 2>/dev/null | grep -v '/build/' | xargs -r sed -i "s/R\.font\.$(printf '%s' "$oldname" | sed 's/[][\.*^$/]/\\&/g')/R.font.$new/g; s/@font\/$(printf '%s' "$oldname" | sed 's/[][\.*^$/]/\\&/g')/@font\/$new/g" || true
+            fi
+          done
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          if [ -f gradlew ]; then chmod +x gradlew; ./gradlew assembleDebug --stacktrace; else gradle assembleDebug --stacktrace; fi
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          find . -path '*outputs/apk*' -name '*.apk' -exec cp {} "$GITHUB_WORKSPACE/out/" \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: my-apk
+          path: out/*.apk
